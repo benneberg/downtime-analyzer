@@ -20,6 +20,7 @@ import {
   Database
 } from "lucide-react";
 import { PLCAlarm } from "../data/scenarios";
+import { fetchJson } from "../utils/api";
 
 interface ConnectedFactoryProps {
   onIngestLiveAlarm: (alarm: PLCAlarm) => void;
@@ -65,13 +66,159 @@ export default function ConnectedFactory({
   const [lastPolledAt, setLastPolledAt] = useState<string | null>(null);
   const [pollLog, setPollLog] = useState<string[]>([]);
   const [isConnectingOpc, setIsConnectingOpc] = useState(false);
-  const [opcConnected, setOpcConnected] = useState(true);
+  const [opcConnected, setOpcConnected] = useState(false);
+  const [opcDataSource, setOpcDataSource] = useState<"api" | "local" | "idle">("idle");
+  const [opcNotice, setOpcNotice] = useState<string | null>(null);
 
   // --- MQTT Sparkplug B State ---
   const [mqttConnected, setMqttConnected] = useState(true);
   const [subscribedTopic, setSubscribedTopic] = useState("spBv1.0/PlantA/DDATA/Cell1/Sensors");
   const [mqttMessages, setMqttMessages] = useState<MQTTMessage[]>([]);
   const [isSimulatingMqtt, setIsSimulatingMqtt] = useState(true);
+
+  const buildLocalOpcNodes = (): OPCUANode[] => [
+    {
+      id: "ns=2;s=PlantA.Line1.Conveyor.Speed",
+      displayName: "Conveyor Belt Linear Velocity",
+      dataType: "Float (Real)",
+      unit: "m/s",
+      accessLevel: "Read/Write",
+      currentValue: (1.25 + (Math.random() * 0.1 - 0.05)).toFixed(2),
+      quality: "Good (0x00000000)",
+      category: "Conveyor",
+    },
+    {
+      id: "ns=2;s=PlantA.Line1.Motor.Current",
+      displayName: "Infeed Drive Motor Current Draw",
+      dataType: "Float (Real)",
+      unit: "Amperes (A)",
+      accessLevel: "Read",
+      currentValue: (14.2 + (Math.random() * 2.8 - 1.2)).toFixed(1),
+      quality: "Good (0x00000000)",
+      category: "Motor",
+    },
+    {
+      id: "ns=2;s=PlantA.Line1.Motor.VibrationZ",
+      displayName: "Drive Bearing Z-Axis Vibration RMS",
+      dataType: "Float (Real)",
+      unit: "mm/s",
+      accessLevel: "Read",
+      currentValue: (4.8 + Math.random() * 1.5).toFixed(2),
+      quality: "Good (0x00000000)",
+      category: "Vibration",
+    },
+    {
+      id: "ns=2;s=PlantA.Line1.Sensors.PhotoEye402",
+      displayName: "Downstream Accumulator Photo-Eye PE_402",
+      dataType: "Boolean",
+      unit: "Digital",
+      accessLevel: "Read/Write",
+      currentValue: Math.random() > 0.4 ? "TRUE (Blocked)" : "FALSE (Clear)",
+      quality: "Good (0x00000000)",
+      category: "PhotoEye",
+    },
+    {
+      id: "ns=2;s=PlantA.Line1.Sealer.Temperature",
+      displayName: "Heat Sealing Jaws Actual Temp",
+      dataType: "Float (Real)",
+      unit: "°C",
+      accessLevel: "Read",
+      currentValue: (198.5 + (Math.random() * 14 - 4)).toFixed(1),
+      quality: "Good (0x00000000)",
+      category: "Thermal",
+    },
+    {
+      id: "ns=2;s=PlantA.Line1.Safety.LightCurtainB",
+      displayName: "Safety Light Curtain B Channel State",
+      dataType: "Boolean",
+      unit: "Safety Dual-Channel",
+      accessLevel: "Read",
+      currentValue: "TRUE (Safe/Unbroken)",
+      quality: "Good (0x00000000)",
+      category: "Safety",
+    },
+    {
+      id: "ns=2;s=PlantA.Line1.Pacing.EStopRelay",
+      displayName: "Master E-Stop Circuit Safety Relay 1",
+      dataType: "Boolean",
+      unit: "Digital Output",
+      accessLevel: "Read",
+      currentValue: "TRUE (Energized)",
+      quality: "Good (0x00000000)",
+      category: "Safety",
+    },
+  ];
+
+  const simulateLocalPoll = (nodeIds: string[]) => {
+    const timestamp = new Date().toISOString();
+    const generatedAlarms: PLCAlarm[] = [];
+    const polledValues: { nodeId: string; value: string | number; unit: string; timestamp: string }[] = [];
+
+    const activeIds =
+      nodeIds.length > 0
+        ? nodeIds
+        : [
+            "ns=2;s=PlantA.Line1.Motor.Current",
+            "ns=2;s=PlantA.Line1.Motor.VibrationZ",
+            "ns=2;s=PlantA.Line1.Sensors.PhotoEye402",
+          ];
+
+    activeIds.forEach((nodeId) => {
+      if (nodeId.includes("Current")) {
+        const current = parseFloat((14.0 + Math.random() * 3.5).toFixed(1));
+        polledValues.push({ nodeId, value: current, unit: "A", timestamp });
+        if (current > 16.0) {
+          generatedAlarms.push({
+            id: `opc_alarm_${Date.now()}_1`,
+            timestamp,
+            tag: "MTR_CURR_HIGH",
+            message: `Simulated OPC UA Event: Motor Current spiked to ${current}A (Threshold: 15.0A)`,
+            severity: "WARNING",
+          });
+        }
+      } else if (nodeId.includes("Vibration")) {
+        const vib = parseFloat((4.5 + Math.random() * 3.0).toFixed(2));
+        polledValues.push({ nodeId, value: vib, unit: "mm/s", timestamp });
+        if (vib > 6.0) {
+          generatedAlarms.push({
+            id: `opc_alarm_${Date.now()}_2`,
+            timestamp,
+            tag: "ACCEL_VIB_Z",
+            message: `Simulated OPC UA Event: Bearing Z-Axis Vibration exceeded warning threshold: ${vib} mm/s`,
+            severity: "CRITICAL",
+          });
+        }
+      } else if (nodeId.includes("PhotoEye")) {
+        const blocked = Math.random() > 0.5;
+        polledValues.push({ nodeId, value: blocked ? "TRUE" : "FALSE", unit: "Digital", timestamp });
+        if (blocked) {
+          generatedAlarms.push({
+            id: `opc_alarm_${Date.now()}_3`,
+            timestamp,
+            tag: "PE_402_BACKUP",
+            message: "Simulated OPC UA Event: Continuous High Trigger on PE_402 (Infeed Pacing Interrupted)",
+            severity: "INFO",
+          });
+        }
+      } else if (nodeId.includes("Temperature")) {
+        const temp = parseFloat((195 + Math.random() * 25).toFixed(1));
+        polledValues.push({ nodeId, value: temp, unit: "°C", timestamp });
+        if (temp > 210) {
+          generatedAlarms.push({
+            id: `opc_alarm_${Date.now()}_4`,
+            timestamp,
+            tag: "TEMP_ZONE_1_CRIT",
+            message: `Simulated OPC UA Event: Sealer Temperature over maximum limit: ${temp}°C`,
+            severity: "CRITICAL",
+          });
+        }
+      } else {
+        polledValues.push({ nodeId, value: "NORMAL", unit: "Status", timestamp });
+      }
+    });
+
+    return { polledAt: timestamp, polledValues, generatedAlarms };
+  };
 
   // Initial Fetch of OPC UA Nodes
   useEffect(() => {
@@ -81,66 +228,90 @@ export default function ConnectedFactory({
   const fetchOpcNodes = async () => {
     try {
       setIsConnectingOpc(true);
-      const res = await fetch("/api/opcua/nodes");
-      if (res.ok) {
-        const data = await res.json();
-        setOpcNodes(data.nodes || []);
+      const { ok, data } = await fetchJson<{ nodes?: OPCUANode[] }>("/api/opcua/nodes");
+      if (ok && Array.isArray(data?.nodes)) {
+        setOpcNodes(data.nodes);
         setOpcConnected(true);
+        setOpcDataSource("api");
+        setOpcNotice(null);
+      } else {
+        throw new Error("Unexpected OPC UA node payload.");
       }
-    } catch (e) {
-      console.error("Failed to fetch OPC nodes", e);
+    } catch {
+      // Gracefully fall back to local browser simulation if backend route is unreachable or non-JSON
+      setOpcNodes(buildLocalOpcNodes());
+      setOpcConnected(true);
+      setOpcDataSource("local");
+      setOpcNotice("Backend API returned non-JSON or was unreachable. Running local OPC UA simulation.");
     } finally {
       setIsConnectingOpc(false);
     }
   };
 
+  const applyPollResult = (data: {
+    polledValues?: { nodeId: string; value: string | number }[];
+    generatedAlarms?: PLCAlarm[];
+  }) => {
+    setLastPolledAt(new Date().toLocaleTimeString());
+
+    setOpcNodes((prev) =>
+      prev.map((node) => {
+        const polled = data.polledValues?.find((pv) => pv.nodeId === node.id);
+        if (polled) {
+          return { ...node, currentValue: String(polled.value) };
+        }
+        return node;
+      })
+    );
+
+    if (data.generatedAlarms && data.generatedAlarms.length > 0) {
+      data.generatedAlarms.forEach((alarm: PLCAlarm) => {
+        onIngestLiveAlarm(alarm);
+        setPollLog((prev) => [
+          `[${new Date().toLocaleTimeString()}] ALARM TRIGGERED: ${alarm.tag} - ${alarm.message}`,
+          ...prev.slice(0, 19),
+        ]);
+      });
+    } else {
+      setPollLog((prev) => [
+        `[${new Date().toLocaleTimeString()}] Polled ${selectedNodes.length} nodes (Status: Nominal)`,
+        ...prev.slice(0, 19),
+      ]);
+    }
+  };
+
   // Poll OPC UA server registers
   const handlePollOpc = async () => {
+    if (opcDataSource === "local") {
+      applyPollResult(simulateLocalPoll(selectedNodes));
+      return;
+    }
+
     try {
-      const res = await fetch("/api/opcua/poll", {
+      const { ok, data } = await fetchJson<{
+        polledValues?: { nodeId: string; value: string | number }[];
+        generatedAlarms?: PLCAlarm[];
+      }>("/api/opcua/poll", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ nodeIds: selectedNodes }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        setLastPolledAt(new Date().toLocaleTimeString());
 
-        // Update node values locally
-        setOpcNodes((prev) =>
-          prev.map((node) => {
-            const polled = data.polledValues?.find((pv: any) => pv.nodeId === node.id);
-            if (polled) {
-              return { ...node, currentValue: String(polled.value) };
-            }
-            return node;
-          })
-        );
-
-        // Check if any alarms triggered
-        if (data.generatedAlarms && data.generatedAlarms.length > 0) {
-          data.generatedAlarms.forEach((alarm: PLCAlarm) => {
-            onIngestLiveAlarm(alarm);
-            setPollLog((prev) => [
-              `[${new Date().toLocaleTimeString()}] ALARM TRIGGERED: ${alarm.tag} - ${alarm.message}`,
-              ...prev.slice(0, 19),
-            ]);
-          });
-        } else {
-          setPollLog((prev) => [
-            `[${new Date().toLocaleTimeString()}] Polled ${selectedNodes.length} nodes (Status: Nominal)`,
-            ...prev.slice(0, 19),
-          ]);
-        }
+      if (ok && data) {
+        applyPollResult(data);
+      } else {
+        throw new Error("Unexpected OPC UA poll payload.");
       }
-    } catch (e) {
-      console.error("Polling error", e);
+    } catch {
+      setOpcDataSource("local");
+      setOpcNotice("Live polling endpoint unavailable. Switched to local browser simulation.");
+      applyPollResult(simulateLocalPoll(selectedNodes));
     }
   };
 
   // Timer loop for auto-polling
   useEffect(() => {
-    let timer: any = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
     if (isPolling) {
       handlePollOpc();
       timer = setInterval(handlePollOpc, pollingInterval);
@@ -148,7 +319,7 @@ export default function ConnectedFactory({
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [isPolling, pollingInterval, selectedNodes]);
+  }, [isPolling, pollingInterval, selectedNodes, opcDataSource]);
 
   // MQTT Sparkplug B Simulator
   useEffect(() => {
@@ -270,8 +441,15 @@ export default function ConnectedFactory({
             <div>
               <span className="text-[10px] font-mono text-slate-500 uppercase block">Connection State</span>
               <div className="flex items-center gap-1.5 mt-0.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                <span className="text-xs font-mono font-bold text-emerald-400">CONNECTED (12ms)</span>
+                {isConnectingOpc ? (
+                  <span className="text-xs font-mono font-bold text-slate-400">CONNECTING...</span>
+                ) : opcDataSource === "local" ? (
+                  <span className="text-xs font-mono font-bold text-amber-400">LOCAL SIMULATION</span>
+                ) : opcConnected ? (
+                  <span className="text-xs font-mono font-bold text-emerald-400">CONNECTED (API)</span>
+                ) : (
+                  <span className="text-xs font-mono font-bold text-rose-400">DISCONNECTED</span>
+                )}
               </div>
             </div>
             <div className="flex justify-end gap-2">
@@ -285,6 +463,13 @@ export default function ConnectedFactory({
               </button>
             </div>
           </div>
+
+          {opcNotice && (
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-sm bg-[#1c1812] border border-amber-500/30 text-xs text-amber-300">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-500" />
+              <span>{opcNotice}</span>
+            </div>
+          )}
 
           {/* Polling Controls & Active Configuration */}
           <div className="flex flex-wrap items-center justify-between gap-4 bg-[#1c2026] p-3 rounded-sm border border-industrial">

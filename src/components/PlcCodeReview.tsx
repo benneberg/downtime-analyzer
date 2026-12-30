@@ -18,6 +18,7 @@ import {
   ChevronRight,
   ArrowRight
 } from "lucide-react";
+import { fetchJson } from "../utils/api";
 
 interface PLCReviewIssue {
   type: "SAFETY" | "DEAD_CODE" | "NAMING" | "LOGIC";
@@ -173,6 +174,7 @@ export default function PlcCodeReview() {
   const [standard, setStandard] = useState<string>(SAMPLE_PROGRAMS[0].standard);
   const [isAuditing, setIsAuditing] = useState<boolean>(false);
   const [auditResult, setAuditResult] = useState<PLCReviewAudit | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"audit" | "refactored" | "rules">("audit");
   const [copied, setCopied] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -186,6 +188,7 @@ export default function PlcCodeReview() {
       setTargetController(p.target);
       setStandard(p.standard);
       setAuditResult(null);
+      setAuditError(null);
     }
   };
 
@@ -209,8 +212,9 @@ export default function PlcCodeReview() {
   // Trigger Static & Gemini Safety Code Audit
   const handleRunAudit = async () => {
     setIsAuditing(true);
+    setAuditError(null);
     try {
-      const res = await fetch("/api/plc-review", {
+      const { ok, data } = await fetchJson<{ audit?: PLCReviewAudit; error?: string }>("/api/plc-review", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -220,15 +224,13 @@ export default function PlcCodeReview() {
         }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
+      if (ok && data?.audit) {
         setAuditResult(data.audit);
       } else {
-        const errData = await res.json();
-        alert(errData.error || "Failed to audit code");
+        setAuditError(data?.error || "Failed to audit code.");
       }
-    } catch (e) {
-      console.error("Audit error", e);
+    } catch (e: any) {
+      setAuditError(e?.message || "Failed to connect to the PLC audit service.");
     } finally {
       setIsAuditing(false);
     }
@@ -290,6 +292,13 @@ export default function PlcCodeReview() {
           </button>
         </div>
       </div>
+
+      {auditError && (
+        <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-sm bg-[#1c1214] border border-rose-500/40 text-xs text-rose-300">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+          <span>{auditError}</span>
+        </div>
+      )}
 
       {/* Preset Program Selector */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

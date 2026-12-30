@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { PLCAlarm, OperatorLog, MaintenanceEvent, ProductionStop } from "../data/scenarios";
 import { Sparkles, BrainCircuit, ShieldCheck, Hammer, HelpCircle, AlertCircle, FileText, Share2 } from "lucide-react";
 import { motion } from "motion/react";
+import { fetchJson } from "../utils/api";
 
 interface RootCauseReportProps {
   plcAlarms: PLCAlarm[];
@@ -105,22 +106,21 @@ export default function RootCauseReport({
     setReport(null);
 
     try {
-      const response = await fetch("/api/analyze", {
-         method: "POST",
-         headers: {
-           "Content-Type": "application/json",
-         },
-         body: JSON.stringify({
-           plcAlarms,
-           operatorLogs,
-           maintenanceEvents,
-           productionStops,
-         }),
+      const { ok, data } = await fetchJson<{ report?: AIReport; error?: string }>("/api/analyze", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          plcAlarms,
+          operatorLogs,
+          maintenanceEvents,
+          productionStops,
+        }),
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to analyze data.");
+      if (!ok) {
+        throw new Error(data?.error || "Failed to analyze data.");
       }
 
       if (data.report) {

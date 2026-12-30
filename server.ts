@@ -13,6 +13,12 @@ const PORT = 3000;
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
+// Ensure API responses are never cached and return clean JSON
+app.use("/api", (req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
 // Endpoint: Check Gemini API Key Configuration Status
 app.get("/api/key-status", (req, res) => {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -22,7 +28,7 @@ app.get("/api/key-status", (req, res) => {
 
 // Endpoint: AI-powered Downtime Root Cause Analysis
 app.post("/api/analyze", async (req, res) => {
-  const { plcAlarms, operatorLogs, maintenanceEvents, productionStops } = req.body;
+  const { plcAlarms, operatorLogs, maintenanceEvents, productionStops } = req.body || {};
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
@@ -214,7 +220,7 @@ app.get("/api/opcua/nodes", (req, res) => {
 
 // Endpoint: OPC UA Polling Register Trigger
 app.post("/api/opcua/poll", (req, res) => {
-  const { nodeIds } = req.body;
+  const { nodeIds } = req.body || {};
   const timestamp = new Date().toISOString();
 
   const simulatedAlarms: any[] = [];
@@ -287,7 +293,7 @@ app.post("/api/opcua/poll", (req, res) => {
 
 // Endpoint: AI-Powered Structured Text & PLC Code Review
 app.post("/api/plc-review", async (req, res) => {
-  const { code, targetController, standard } = req.body;
+  const { code, targetController, standard } = req.body || {};
 
   if (!code || typeof code !== "string" || code.trim().length === 0) {
     return res.status(400).json({ error: "Code content is required for PLC code review." });
@@ -411,6 +417,11 @@ Respond ONLY with the JSON object. Do not include markdown wraps or trailing tex
     console.error("PLC Review Gemini Error:", err);
     return res.status(500).json({ error: err?.message || "Failed to audit PLC code." });
   }
+});
+
+// Ensure unknown /api/* routes return JSON 404 instead of SPA index.html
+app.use("/api", (req, res) => {
+  res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl}` });
 });
 
 // Configure Vite or Static File Serving
